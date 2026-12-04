@@ -57,7 +57,13 @@ DPI = 300
 MARGE = 2.0
 
 #: Qualite JPEG des pages reconstruites.
-QUALITE_JPEG = 85
+QUALITE_JPEG = 75
+#: Resolution de l'image enregistree ; l'analyse reste a `DPI`. 200 dpi : lisible
+#: a l'oeil, par l'OCR de verification et par un modele de vision, et environ
+#: deux fois plus leger.
+DPI_SORTIE = 200
+#: Ecart maximal entre canaux (sur 255) en deca duquel une page est `grise`.
+ECART_GRIS = 16
 
 
 @dataclass
@@ -170,7 +176,37 @@ def _rendu(page, dpi: int):
                          f"pixels a {dpi} dpi, maximum "
                          f"{PIXELS_MAX_PAGE // 1_000_000} millions de pixels)")
     pix = page.get_pixmap(dpi=dpi)
+    if pix.n == 3 and not pix.alpha:
+        # Pixels bruts : evite l'aller-retour par un PNG compresse puis relu.
+        return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
     return Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+
+
+def _jpeg(image, dpi: int) -> bytes:
+    """Encode une page en JPEG, en niveaux de gris quand elle est quasi grise.
+
+    Une page sans couleur (scan noir et blanc, caviardages noirs) pese moins
+    en un seul canal. Critere : sur une vignette, l'ecart entre canaux reste
+    sous `ECART_GRIS`. Le noir reste noir (0) en niveaux de gris. Une image
+    rendue au-dessus de `DPI_SORTIE` est reduite a cette resolution (jamais
+    agrandie) ; la page garde sa taille en points.
+    """
+    from PIL import Image, ImageChops
+    if dpi > DPI_SORTIE:
+        image = image.resize((round(image.width * DPI_SORTIE / dpi),
+                              round(image.height * DPI_SORTIE / dpi)),
+                             Image.LANCZOS)
+    if image.mode == "RGB":
+        r, g, b = image.resize((256, max(1, round(256 * image.height
+                                                  / image.width))),
+                               Image.BOX).split()
+        ecart = max(max(ImageChops.difference(r, g).getextrema()),
+                    max(ImageChops.difference(g, b).getextrema()))
+        if ecart < ECART_GRIS:
+            image = image.convert("L")
+    tampon = io.BytesIO()
+    image.save(tampon, format="JPEG", quality=QUALITE_JPEG, optimize=True)
+    return tampon.getvalue()
 
 
 def _recouvre(span: Span, spans: list[Span]) -> bool:
@@ -833,11 +869,9 @@ def caviarder_pdf(model, source, sortie, dpi: int = DPI, langue: str = "fra",
                     and (cadres := lecture.boites_pour([sp]))])
             rp.boites = len(boites)
 
-            tampon = io.BytesIO()
-            image.save(tampon, format="JPEG", quality=QUALITE_JPEG)
             nouvelle = resultat.new_page(width=page.rect.width,
                                          height=page.rect.height)
-            nouvelle.insert_image(nouvelle.rect, stream=tampon.getvalue())
+            nouvelle.insert_image(nouvelle.rect, stream=_jpeg(image, dpi))
 
         # Serialiser en memoire avant d'ecrire : la verification porte alors
         # sur exactement ce qui sera enregistre, sans relire le disque. C'est
@@ -1028,7 +1062,7 @@ def corriger_fuites(octets: bytes, fuites: dict[str, list[int]],
                         raisons[chaine] = RAISON_SANS_ZONE
             if not images:
                 break
-            octets = _remplacer_pages(d, images)
+            octets = _remplacer_pages(d, images, dpi)
         finally:
             d.close()
 
@@ -1054,7 +1088,7 @@ def corriger_fuites(octets: bytes, fuites: dict[str, list[int]],
     return octets, restantes, corrigees
 
 
-def _remplacer_pages(d, images: dict) -> bytes:
+def _remplacer_pages(d, images: dict, dpi: int = DPI) -> bytes:
     """Le document ``d``, ou les pages numerotees dans ``images`` sont refaites."""
     import pymupdf
 
@@ -1065,11 +1099,9 @@ def _remplacer_pages(d, images: dict) -> bytes:
             if image is None:
                 sortie.insert_pdf(d, from_page=i, to_page=i)
                 continue
-            tampon = io.BytesIO()
-            image.save(tampon, format="JPEG", quality=QUALITE_JPEG)
             nouvelle = sortie.new_page(width=page.rect.width,
                                        height=page.rect.height)
-            nouvelle.insert_image(nouvelle.rect, stream=tampon.getvalue())
+            nouvelle.insert_image(nouvelle.rect, stream=_jpeg(image, dpi))
         return serialiser_pdf(sortie)
     finally:
         sortie.close()

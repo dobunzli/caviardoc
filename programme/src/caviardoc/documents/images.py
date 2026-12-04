@@ -41,7 +41,6 @@ from ..engine import Span
 from ..pipeline import _merge, analyse, replier
 from ..roles import Niveau, filtrer_par_role
 from . import codes_barres
-from .caviardage import QUALITE_JPEG
 from .commun import occurrences_relues, propager_chaines
 from .fuites import Fuite
 from .. import tesseract
@@ -51,6 +50,11 @@ from .ocr import LANGUE, ocr_image
 #: palette, du bitonal, du CMJN — on passe par RGB : le contenu de ces images
 #: est du texte a masquer, pas un aplat dont la fidelite colorimetrique compte.
 MODES_SURS = frozenset({"RGB", "RGBA", "L"})
+
+#: Qualite JPEG de repli des images reenregistrees, quand leurs tables de
+#: quantification ne peuvent pas etre reprises. Distincte de celle des pages
+#: PDF : une image de document garde sa fidelite.
+QUALITE_JPEG = 85
 
 
 @dataclass

@@ -169,11 +169,28 @@ def ocr_page(image, langue: str = LANGUE, dpi: int = 300) -> PageOCR:
     verification : un mot que Tesseract saute n'est ni detecte ni relu, et
     sort en clair avec la mention « verifie ». Elle coute une seconde lecture.
     """
-    lecture = ocr_image(image, langue=langue, dpi=dpi)
-    epars = ocr_image(image, langue=langue, dpi=dpi, config=PSM_EPARS)
+    lecture, epars = _deux_passes(image, langue, dpi)
     epars.mots = [m for m in epars.mots if m.confiance >= CONFIANCE_EPARS]
     completer(lecture, epars, BLOC_EPARS)
     return lecture
+
+
+def _deux_passes(image, langue: str, dpi: int) -> tuple[PageOCR, PageOCR]:
+    """Les deux lectures Tesseract (defaut, epars), menees en parallele.
+
+    Tesseract est un processus a part : deux fils suffisent. Le fil appelant
+    relache une fois le verrou PyMuPDF pour les deux lectures ; dans le fil de
+    travail, qui ne le tient pas, le `hors_pdf` d'`ocr_image` ne fait rien.
+    Une exception du fil de travail remonte par `result()`, comme en sequentiel.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ..concurrence import hors_pdf
+    with hors_pdf(), ThreadPoolExecutor(max_workers=1) as pool:
+        epars = pool.submit(ocr_image, image, langue=langue, dpi=dpi,
+                            config=PSM_EPARS)
+        lecture = ocr_image(image, langue=langue, dpi=dpi)
+        return lecture, epars.result()
 
 
 def ocr_image(image, langue: str = LANGUE, dpi: int = 300,
@@ -184,10 +201,20 @@ def ocr_image(image, langue: str = LANGUE, dpi: int = 300,
 
     _configurer(pytesseract)
     from ..concurrence import hors_pdf
+    if image.mode in ("RGB", "L"):
+        # pytesseract ecrit l'image dans un fichier temporaire, en PNG
+        # compresse (lent) si l'image n'a pas de format. TIFF : sans perte,
+        # non compresse, et sans DPI utile (le BMP en ecrit 96, ce qui change
+        # la lecture ; le PPM est plus lent a lire). Copie : l'image de
+        # l'appelant n'est pas modifiee.
+        image_tess = image.copy()
+        image_tess.format = "TIFF"
+    else:
+        image_tess = image
     # Tesseract tourne dans son propre processus, sur une image deja rendue :
     # un autre document peut se servir de PyMuPDF pendant ce temps.
     with hors_pdf():
-        d = pytesseract.image_to_data(image, lang=langue, config=config,
+        d = pytesseract.image_to_data(image_tess, lang=langue, config=config,
                                       output_type=Output.DICT)
 
     page = PageOCR(largeur=image.size[0], hauteur=image.size[1], dpi=dpi)
